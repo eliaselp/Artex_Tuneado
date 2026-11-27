@@ -98,12 +98,19 @@ detect_vpn_iface(){
 
 detect_vpn_port(){
   if [ -n "$VPN_PORT" ]; then printf '%s' "$VPN_PORT"; return; fi
+  local p f
+  if [ -n "$VPN_IFACE" ] && command -v wg >/dev/null 2>&1; then
+    p=$(wg show "$VPN_IFACE" listen-port 2>/dev/null | awk 'NR==1{print $1}')
+    if [ -n "${p:-}" ]; then printf '%s' "$p"; return; fi
+  fi
   if command -v wg >/dev/null 2>&1; then
-    local p
     p=$(wg show all listen-port 2>/dev/null | awk 'NR==1{print $2}')
     if [ -n "${p:-}" ]; then printf '%s' "$p"; return; fi
   fi
-  local f p
+  if [ -n "$VPN_IFACE" ] && [ -f "/etc/wireguard/${VPN_IFACE}.conf" ]; then
+    p=$(awk -F= '/^[[:space:]]*ListenPort[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "/etc/wireguard/${VPN_IFACE}.conf")
+    if [ -n "${p:-}" ]; then printf '%s' "$p"; return; fi
+  fi
   for f in /etc/wireguard/*.conf; do
     [ -f "$f" ] || continue
     p=$(awk -F= '/^[[:space:]]*ListenPort[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$f")
