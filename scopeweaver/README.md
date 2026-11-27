@@ -436,8 +436,9 @@ also accepts `CONTEXT_WINDOW_K`, `MAX_CONCURRENT`, `KEEP_ALIVE` and `MAX_TOKENS`
 
 **Concurrency**: the number of work agents per task is set in "System settings" (default 3).
 
-**Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` is frontend + API, `-proxy` is the
-traffic-capture proxy). The start script passes flags straight through to `scopeweaver`.
+**Common flags**: `./start.sh` binds the API/UI to `10.20.30.1:8787` (VPN only) and the proxy to
+`127.0.0.1:8788` (internal). Override the listen address with `ARTEX_LISTEN_ADDR`.
+The start script passes flags straight through to `scopeweaver`.
 
 ---
 
@@ -473,7 +474,7 @@ Demo mode only produces clearly labeled simulated records and does not touch rea
 ### Local run and tests
 
 ```bash
-./dev.sh    # backend(:8787) + traffic proxy(:8788) + frontend next dev(:5173) → http://localhost:5173
+./dev.sh    # backend(127.0.0.1:8787) + traffic proxy(127.0.0.1:8788) + frontend next dev(127.0.0.1:5173) → http://127.0.0.1:5173
 ```
 
 - Backend: `go run ./cmd/artex` (without `-tags embedui` the frontend is not embedded)

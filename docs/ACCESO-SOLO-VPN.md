@@ -41,6 +41,17 @@ Desde Internet, un escaneo de puertos no encuentra servicios TCP: la política d
 responde a sondas no autenticadas (los escáneres suelen mostrarlo como `open|filtered`, no como
 un servicio con banner).
 
+Dentro del VPS, la app solo publica **TCP/80 en `10.20.30.1`**. Los servicios auxiliares quedan en
+redes Docker sin puertos de host:
+
+| Red | Servicios | Acceso |
+|---|---|---|
+| `db` (`internal: true`) | `postgres` + `scopeweaver` | Solo la app; sin salida a Internet |
+| `llm` (bridge) | `ollama` + `scopeweaver` | Solo la app; sin puerto de host |
+| `egress` (bridge) | `scopeweaver` | Salida a Internet y host-gateway |
+
+`8787` y `8788` no se publican: viven dentro del contenedor. `5432` y `11434` tampoco se publican.
+
 ---
 
 ## 2. Requisitos
@@ -155,8 +166,8 @@ table inet artex_vpn_only {
     iifname "lo" accept
     ct state established,related accept
     ct state invalid drop
-    iifname "docker0" accept
-    iifname "br-*" accept
+    iifname "docker0" tcp dport 11434 accept
+    iifname "br-*" tcp dport 11434 accept
     iifname "wg0" ip saddr 10.20.30.0/24 tcp dport 22 accept
     iifname "wg0" ip saddr 10.20.30.0/24 tcp dport 80 accept
     iifname "wg0" ip saddr 10.20.30.0/24 tcp dport 443 accept
@@ -173,8 +184,10 @@ table inet artex_vpn_only {
 
 - **Todo** lo que no coincida se descarta. Esto incluye SSH desde la IP pública, HTTP desde la IP
   pública, PostgreSQL, el proxy 8788 y cualquier otro servicio del host.
-- Los puentes Docker se aceptan para que los contenedores puedan hablar con servicios del host
-  (por ejemplo, Ollama en `host.docker.internal`).
+- Los contenedores solo pueden alcanzar **Ollama en el host** (`11434`) a través de `docker0`/`br-*`.
+  No pueden alcanzar SSH, HTTP/8787 del host, PostgreSQL ni otros servicios. El tráfico entre
+  contenedores (app ↔ PostgreSQL, app ↔ Ollama) va por redes Docker internas, no por la cadena de
+  entrada del host.
 - En modo **local**, se añade una tabla NAT:
 
 ```nft
@@ -192,6 +205,41 @@ table inet artex_vpn_nat {
 - En modo **Docker**, no se usa NAT: Compose publica `10.20.30.1:80:8787` directamente. El puerto
   8787 no se publica en ninguna interfaz.
 
+### Aislamiento de contenedores
+
+`docker-compose.yml` define tres redes separadas:
+
+| Red | Servicios conectados | Salida | Puertos de host |
+|---|---|---|---|
+| `db` (`internal: true`) | `postgres`, `scopeweaver` | No | Ninguno |
+| `llm` (bridge) | `ollama`, `scopeweaver` | Sí (descarga de modelos) | Ninguno |
+| `egress` (bridge) | `scopeweaver` | Sí (APIs LLM, escaneos) | Ninguno |
+
+- **PostgreSQL solo está en `db`**: no tiene puerto de host, no tiene salida a Internet y ningún
+  otro contenedor está en esa red. Solo `scopeweaver` puede alcanzarlo.
+- **Ollama solo está en `llm`**: comparte red únicamente con `scopeweaver`; no publica `11434`.
+- **`egress` solo contiene `scopeweaver`**: se usa para salida a Internet y `host.docker.internal`.
+- El proxy interno `8788` y el puerto `8787` viven dentro del contenedor; no se publican.
+- `install.sh` ejecuta `docker compose config` y **aborta** si detecta un puerto fuera de
+  `10.20.30.1` o un `network_mode: host`.
+- En modo **local** (la app corre en el host), PostgreSQL se publica solo en `127.0.0.1:5432` y se
+  conecta a una red Docker dedicada, pero el aislamiento es menor que en modo Docker. Para
+  producción se recomienda **① Todo en Docker**.
+
+### Secretos y permisos
+
+- `.env`: modo `600`, propiedad del usuario que invoca el instalador (si se usa `sudo`).
+- `config.json` (modo local): modo `600`.
+- `data/`: modo `700`; contiene `jwt.key`, SQLite y transcripciones.
+- `.env` **no** se monta en el contenedor: Compose inyecta solo las variables necesarias.
+- La contraseña de PostgreSQL se pasa a `docker run` mediante un `--env-file` temporal `600`, no
+  en la línea de comandos.
+- El host, `root` y el grupo `docker` pueden inspeccionar las variables del contenedor
+  (`docker inspect`). El aislamiento protege frente a otros servicios/usuarios sin privilegios, no
+  frente a root. Trata el host como parte de la zona de confianza.
+- Los archivos que crea el contenedor dentro de `data/` pertenecen a `root` (el contenedor corre
+  como root). Para copias de seguridad o edición, usa `sudo`; el directorio sigue en `700`.
+
 ### Persistencia
 
 `artex-vpn-only.service` es un servicio `oneshot` que se ejecuta al arranque, antes de
@@ -205,8 +253,13 @@ el instalador se ejecute de nuevo tras un reinicio.
 ### ufw y firewalld
 
 - Si **ufw** está activo, `install.sh` añade reglas para permitir desde `10.20.30.0/24` a los
-  puertos 22, 80, 443 y 53, y el UDP de WireGuard. No cambia la política por defecto ni recarga
-  ufw: los `ufw allow` se aplican al instante.
+  puertos 22, 80, 443 y 53, el UDP de WireGuard, y desde `172.16.0.0/12` a `11434` (Ollama del host
+  desde contenedores). No cambia la política por defecto ni recarga ufw: los `ufw allow` se aplican
+  al instante.
+
+> Si cambiaste el pool de direcciones de Docker (por ejemplo, a `10.0.0.0/8`), ajusta la regla
+> `ufw allow from 172.16.0.0/12 to any port 11434 proto tcp` al rango que uses. La regla nftables
+> `iifname "br-*" tcp dport 11434` sigue aplicando con independencia del rango.
 - Si **firewalld** está activo, el instalador solo avisa. Añade las reglas equivalentes para la
   subred VPN; la tabla nftables de Artex_Tuneado ya está aplicada, pero firewalld podría bloquear
   el tráfico antes de llegar a ella.
@@ -226,7 +279,8 @@ En el VPS:
 ```bash
 sudo /usr/local/sbin/artex-vpn-only status
 sudo nft list ruleset | sed -n '/artex/,/}/p'
-ss -lntup | grep -E ':(22|80|8787|8788)\b'
+ss -lntup | grep -E ':(22|80|8787)\b'
+docker ps --format 'table {{.Names}}\t{{.Ports}}'
 curl -I http://10.20.30.1/
 ```
 
@@ -234,8 +288,24 @@ Esperado:
 
 - `ss` muestra `10.20.30.1:22` (o `0.0.0.0:22` con socket activation, pero el firewall solo permite
   la VPN) y `10.20.30.1:80` (Docker) o `10.20.30.1:8787` (local).
-- `8788` solo en `127.0.0.1`.
+- `8788`, `5432` y `11434` **no** aparecen en el host.
+- `docker ps` muestra solo `scopeweaver` con `10.20.30.1:80->8787/tcp`; `postgres` y `ollama` no
+  muestran puertos.
 - No hay ningún `0.0.0.0:8787`.
+
+Comprobación de redes y puertos de Compose:
+
+```bash
+cd Artex_Tuneado/scopeweaver
+docker compose config --format json | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+for n,s in (d.get("services") or {}).items():
+    print(n, "ports=", s.get("ports"), "networks=", list((s.get("networks") or {}).keys()))
+'
+```
+
+`scopeweaver` debe ser el único con `ports`; `postgres` y `ollama` deben mostrar `ports= None`.
 
 Desde un dispositivo conectado a la VPN:
 
@@ -306,6 +376,7 @@ sudo ufw delete allow from 10.20.30.0/24 to any port 80 proto tcp
 sudo ufw delete allow from 10.20.30.0/24 to any port 443 proto tcp
 sudo ufw delete allow from 10.20.30.0/24 to any port 53 proto udp
 sudo ufw delete allow from 10.20.30.0/24 to any port 53 proto tcp
+sudo ufw delete allow from 172.16.0.0/12 to any port 11434 proto tcp
 sudo ufw delete allow 51820/udp
 ```
 
@@ -399,9 +470,14 @@ No abras puertos en la interfaz pública; hazlo siempre sobre `iifname "wg0"` y
 
 - La VPN es una capa de acceso, no un sustituto de la autenticación de ScopeWeaver. Mantén la
   contraseña de administrador, los tokens de LLM y las actualizaciones al día.
-- Los puentes Docker (`docker0`, `br-*`) se consideran una red de confianza: cualquier contenedor
-  puede alcanzar servicios del host. Si no usas Ollama del host ni necesitas esa integración,
+- Los contenedores solo pueden alcanzar **Ollama en el host** (`11434`) por `docker0`/`br-*`; no
+  tienen acceso a SSH, HTTP del host, PostgreSQL ni a otros servicios. Si no usas Ollama del host,
   elimina esas dos reglas del script y reaplica la política.
+- La base de datos no se publica y solo comparte red con `scopeweaver` (`db`, `internal: true`).
+  `ollama` solo comparte la red `llm` con `scopeweaver`. El proxy `8788` no se publica.
+- `.env` y `config.json` quedan en `600`; `data/` en `700`. El host y root/Docker son de confianza:
+  `docker inspect` puede mostrar variables de entorno, pero otros servicios y usuarios sin
+  privilegios no pueden leer los archivos ni alcanzar la base de datos.
 - HTTP viaja cifrado dentro del túnel WireGuard. Si quieres TLS extremo a extremo, publica 443
   con un certificado y mantén 80 solo para la redirección interna.
 - El puerto UDP de WireGuard debe seguir siendo alcanzable desde Internet; sin él no hay túnel.

@@ -42,6 +42,7 @@ COPY skills/ /app/skills/
 COPY LICENSE /app/LICENSE
 COPY THIRD_PARTY_NOTICES.txt /app/THIRD_PARTY_NOTICES.txt
 VOLUME ["/app/data"]
+# 8787 = API/UI; 8788 = internal traffic proxy (never published by compose)
 EXPOSE 8787 8788
 ENTRYPOINT ["/app/start.sh"]
 CMD ["-addr", ":8787", "-proxy", ":8788"]

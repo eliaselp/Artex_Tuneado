@@ -4,6 +4,7 @@
 # Messages default to English; set SCOPEWEAVER_LANGUAGE to en, ko, zh-Hans,
 # zh-Hant, ja or es. ARTEX_LANGUAGE remains supported.
 set -euo pipefail
+umask 077
 cd "$(cd "$(dirname "$0")" && pwd)"
 
 # Interface language only; keep command tokens and operator input unchanged.
@@ -77,6 +78,14 @@ need_root(){
   if [ "$(id -u)" -eq 0 ]; then SUDO=""; return; fi
   command -v sudo >/dev/null 2>&1 || die "$(vmsg 'Run as root or install sudo.' 'Ejecuta como root o instala sudo.')"
   SUDO="sudo"
+}
+
+# Keep files manageable by the invoking user when install.sh runs through sudo.
+fix_owner(){
+  local target="$1" group
+  [ -n "${SUDO_USER:-}" ] || return 0
+  group=$(id -gn "$SUDO_USER" 2>/dev/null) || return 0
+  chown "$SUDO_USER:$group" "$target" 2>/dev/null || true
 }
 
 validate_vpn_config(){
@@ -175,6 +184,7 @@ ensure_ufw(){
     echo "ufw allow from $VPN_CIDR to any port 443 proto tcp"
     echo "ufw allow from $VPN_CIDR to any port 53 proto udp"
     echo "ufw allow from $VPN_CIDR to any port 53 proto tcp"
+    echo "ufw allow from 172.16.0.0/12 to any port 11434 proto tcp"
     echo "ufw allow $VPN_PORT/udp"
     return 0
   fi
@@ -185,6 +195,9 @@ ensure_ufw(){
   $SUDO ufw allow from "$VPN_CIDR" to any port 443 proto tcp >/dev/null
   $SUDO ufw allow from "$VPN_CIDR" to any port 53 proto udp >/dev/null
   $SUDO ufw allow from "$VPN_CIDR" to any port 53 proto tcp >/dev/null
+  # Optional host Ollama from the app container; the nftables rule also limits
+  # this to docker0/br-* interfaces.
+  $SUDO ufw allow from 172.16.0.0/12 to any port 11434 proto tcp >/dev/null
   $SUDO ufw allow "$VPN_PORT"/udp >/dev/null
   ok "$(vmsg 'ufw rules added for the VPN subnet.' 'Reglas de ufw añadidas para la subred VPN.')"
 }
@@ -194,6 +207,44 @@ ensure_firewalld(){
   [ "$VPN_DRY_RUN" = 1 ] && return 0
   if $SUDO firewall-cmd --state >/dev/null 2>&1; then
     warn "$(vmsg "firewalld is active; allow $VPN_CIDR to ports $SSH_PORT/$HTTP_PORT/443/53 manually. The nftables policy is already active." "firewalld está activo; permite $VPN_CIDR a los puertos $SSH_PORT/$HTTP_PORT/443/53 manualmente. La política nftables ya está activa.")"
+  fi
+}
+
+# Refuse to start Docker if any service would publish a port outside the VPN IP.
+assert_private_ports(){
+  local cfg tmp
+  if command -v python3 >/dev/null 2>&1 && cfg=$(docker compose config --format json 2>/dev/null); then
+    tmp=$(mktemp "${TMPDIR:-/tmp}/scopeweaver-compose.XXXXXX")
+    chmod 600 "$tmp"
+    printf '%s' "$cfg" > "$tmp"
+    if ! python3 - "$tmp" "$VPN_IP" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+vpn = sys.argv[2]
+bad = []
+for name, svc in (data.get("services") or {}).items():
+    if svc.get("network_mode") == "host":
+        bad.append(f"{name}: network_mode=host")
+    for p in svc.get("ports") or []:
+        host = p.get("host_ip") or ""
+        if host != vpn:
+            bad.append(f"{name}: {p.get('published')}->{p.get('target')} host_ip={host!r}")
+if bad:
+    print("Puertos publicados fuera de la VPN:")
+    print("\n".join(bad))
+    sys.exit(1)
+PY
+    then
+      rm -f "$tmp"
+      die "$(vmsg "Docker would publish a port outside $VPN_IP. Fix docker-compose.yml / .env before continuing." "Docker publicaría un puerto fuera de $VPN_IP. Corrige docker-compose.yml / .env antes de continuar.")"
+    fi
+    rm -f "$tmp"
+    ok "$(vmsg "Docker publishes no ports outside $VPN_IP." "Docker no publica puertos fuera de $VPN_IP.")"
+  else
+    if docker compose config 2>/dev/null | grep -qE 'host_ip: (0\.0\.0\.0|::)|network_mode: host'; then
+      die "$(vmsg 'Docker would publish a public port. Fix docker-compose.yml before continuing.' 'Docker publicaría un puerto público. Corrige docker-compose.yml antes de continuar.')"
+    fi
+    warn "$(vmsg 'Could not verify Docker port bindings (python3/Compose JSON unavailable).' 'No se pudieron verificar los puertos de Docker (python3/Compose JSON no disponible).')"
   fi
 }
 
@@ -234,8 +285,8 @@ table inet $NFT_IN {
     iifname "lo" accept comment "loopback"
     ct state established,related accept comment "return traffic"
     ct state invalid drop
-    iifname "docker0" accept comment "docker default bridge"
-    iifname "br-*" accept comment "docker compose bridges"
+    iifname "docker0" tcp dport 11434 accept comment "containers -> host Ollama only"
+    iifname "br-*" tcp dport 11434 accept comment "containers -> host Ollama only"
     iifname "$VPN_IFACE" ip saddr $VPN_CIDR ct mark 0x41525458 accept comment "redirected HTTP"
     iifname "$VPN_IFACE" ip saddr $VPN_CIDR tcp dport $APP_PORT drop comment "app port only via VPN port $HTTP_PORT"
     iifname "$VPN_IFACE" ip saddr $VPN_CIDR tcp dport $SSH_PORT accept comment "SSH over VPN"
@@ -434,6 +485,8 @@ ensure_env_kv(){
   else
     printf '\n%s=%s\n' "$key" "$val" >> .env
   fi
+  chmod 600 .env 2>/dev/null || true
+  fix_owner .env
 }
 
 # Detect only; configuring ScopeWeaver never changes the host Ollama daemon.
@@ -475,6 +528,9 @@ install_docker(){
     cp .env.example .env 2>/dev/null || true
     local pw key
     pw="$(ask "$(msg 'Postgres password (Enter for a random one)' 'Postgres 비밀번호 (Enter 시 무작위 생성)' "Postgres 密码（按 Enter 随机生成）" "Postgres 密碼（按 Enter 隨機產生）" "Postgres のパスワード（Enter でランダム生成）" "Contraseña de Postgres (Enter para generar una aleatoria)")" "$(rand)")"
+    if printf '%s' "$pw" | grep -qE '[@:/?#%&|[:space:]\\]|\[|\]'; then
+      die "$(vmsg 'Use a Postgres password without spaces or @ : / ? # % & | \\ [ ] (or press Enter for a random one).' 'Usa una contraseña de Postgres sin espacios ni @ : / ? # % & | \\ [ ] (o pulsa Enter para una aleatoria).')"
+    fi
     key="$(ask "$(msg 'ANTHROPIC_API_KEY (optional, can set later in the UI)' 'ANTHROPIC_API_KEY (선택, 나중에 UI에서 설정 가능)' "ANTHROPIC_API_KEY（可选，稍后可在界面中设置）" "ANTHROPIC_API_KEY（選填，之後可在介面中設定）" "ANTHROPIC_API_KEY（任意。後から画面で設定できます）" "ANTHROPIC_API_KEY (opcional; se puede configurar después en la interfaz)")" '')"
     sed -i.bak "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=${pw}|" .env
     sed -i.bak "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=${key}|" .env
@@ -490,10 +546,17 @@ install_docker(){
   else
     info "$(msg 'Reusing existing .env' '기존 .env를 그대로 사용합니다' "复用现有 .env" "沿用現有的 .env" "既存の .env を再利用します" "Se reutiliza el archivo .env existente")"
   fi
+  chmod 600 .env 2>/dev/null || true
+  fix_owner .env
+  mkdir -p data
+  chmod 700 data
+  fix_owner data
+  ok "$(vmsg 'Secrets protected: .env 600, data/ 700.' 'Secretos protegidos: .env 600, data/ 700.')"
   info "$(msg 'Building ScopeWeaver from this checkout…' '현재 소스로 ScopeWeaver를 빌드합니다…' "正在从当前工作副本构建 ScopeWeaver…" "正在從目前的工作副本建置 ScopeWeaver…" "このチェックアウトから ScopeWeaver をビルドしています…" "Compilando ScopeWeaver desde esta copia de trabajo…")"
   ensure_env_kv "ARTEX_VPN_IP" "$VPN_IP"
   ensure_env_kv "ARTEX_HTTP_PORT" "$HTTP_PORT"
   install_vpn_only docker
+  assert_private_ports
   docker compose build scopeweaver
   docker compose up -d
   ok "$(msg "Started → http://${VPN_IP} (VPN only)" "시작 완료 → http://${VPN_IP} (VPN 전용)" "已启动 → http://${VPN_IP}（仅 VPN）" "已啟動 → http://${VPN_IP}（僅 VPN）" "起動しました → http://${VPN_IP}（VPN のみ）" "Iniciado → http://${VPN_IP} (solo VPN)")"
@@ -509,9 +572,19 @@ install_local(){
     2)
       ensure_docker
       local pw; pw="$(ask "$(msg 'Postgres password (Enter for a random one)' 'Postgres 비밀번호 (Enter 시 무작위 생성)' "Postgres 密码（按 Enter 随机生成）" "Postgres 密碼（按 Enter 隨機產生）" "Postgres のパスワード（Enter でランダム生成）" "Contraseña de Postgres (Enter para generar una aleatoria)")" "$(rand)")"
-      docker run -d --name scopeweaver-pg -p 127.0.0.1:5432:5432 \
-        -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
-        -v scopeweaver-pg:/var/lib/postgresql/data postgres:16-alpine
+      case "$pw" in *'"'*|*\\*|*[[:space:]]*) die "$(vmsg 'Use a Postgres password without spaces, double quotes or backslashes (or press Enter for a random one).' 'Usa una contraseña de Postgres sin espacios, comillas dobles ni barras invertidas (o pulsa Enter para una aleatoria).')" ;; esac
+      local envf
+      envf=$(mktemp "${TMPDIR:-/tmp}/scopeweaver-pg.XXXXXX")
+      chmod 600 "$envf"
+      printf 'POSTGRES_PASSWORD=%s\n' "$pw" > "$envf"
+      docker network create scopeweaver-db-local >/dev/null 2>&1 || true
+      if ! docker run -d --name scopeweaver-pg --network scopeweaver-db-local -p 127.0.0.1:5432:5432 \
+           --env-file "$envf" -e POSTGRES_USER=artex -e POSTGRES_DB=artex \
+           -v scopeweaver-pg:/var/lib/postgresql/data postgres:16-alpine; then
+        rm -f "$envf"
+        die "$(vmsg 'Could not start PostgreSQL.' 'No se pudo iniciar PostgreSQL.')"
+      fi
+      rm -f "$envf"
       DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
     *)
       DB_HOST="$(ask "$(msg 'Database host' '데이터베이스 주소' "数据库主机" "資料庫主機" "データベースのホスト" "Servidor de la base de datos")" 127.0.0.1)"
@@ -545,6 +618,13 @@ install_local(){
 JSON
   ok "$(msg 'config.json generated' 'config.json 생성 완료' "config.json 已生成" "config.json 已產生" "config.json を生成しました" "config.json generado")"
   fi
+
+  chmod 600 config.json 2>/dev/null || true
+  fix_owner config.json
+  mkdir -p data
+  chmod 700 data
+  fix_owner data
+  ok "$(vmsg 'Secrets protected: config.json 600, data/ 700.' 'Secretos protegidos: config.json 600, data/ 700.')"
 
   # go environment check
   command -v go >/dev/null 2>&1 || die "$(msg 'Go not found, install Go (>=1.26): https://go.dev/dl/' 'Go를 찾지 못했습니다. Go(>=1.26)를 먼저 설치하세요: https://go.dev/dl/' "未找到 Go，请先安装 Go (>=1.26)：https://go.dev/dl/" "找不到 Go，請先安裝 Go (>=1.26)：https://go.dev/dl/" "Go が見つかりません。Go (>=1.26) をインストールしてください: https://go.dev/dl/" "No se ha encontrado Go; instala Go (>=1.26): https://go.dev/dl/")"

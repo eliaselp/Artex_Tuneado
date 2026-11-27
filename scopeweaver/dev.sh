@@ -45,9 +45,9 @@ cd "$(dirname "$0")"
 cleanup() { kill 0 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
-go run ./cmd/artex -addr :8787 -proxy 127.0.0.1:8788 &
+go run ./cmd/artex -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788 &
 
-( cd web && npm run dev ) &
+( cd web && npm run dev -- --hostname 127.0.0.1 ) &
 
-echo "[dev] $(msg "Backend :8787 / proxy :8788 / frontend http://localhost:5173 (Ctrl-C to stop)" "백엔드 :8787 / 프록시 :8788 / 프런트엔드 http://localhost:5173 (Ctrl-C로 종료)" "后端 :8787 / 代理 :8788 / 前端 http://localhost:5173（按 Ctrl-C 停止）" "後端 :8787 / Proxy :8788 / 前端 http://localhost:5173（按 Ctrl-C 停止）" "バックエンド :8787 / プロキシ :8788 / フロントエンド http://localhost:5173（Ctrl-C で停止）" "Backend :8787 / proxy :8788 / frontend http://localhost:5173 (Ctrl-C para detener)")"
+echo "[dev] $(msg "Backend 127.0.0.1:8787 / proxy 127.0.0.1:8788 / frontend http://127.0.0.1:5173 (Ctrl-C to stop)" "백엔드 127.0.0.1:8787 / 프록시 127.0.0.1:8788 / 프런트엔드 http://127.0.0.1:5173 (Ctrl-C로 종료)" "后端 127.0.0.1:8787 / 代理 127.0.0.1:8788 / 前端 http://127.0.0.1:5173（按 Ctrl-C 停止）" "後端 127.0.0.1:8787 / Proxy 127.0.0.1:8788 / 前端 http://127.0.0.1:5173（按 Ctrl-C 停止）" "バックエンド 127.0.0.1:8787 / プロキシ 127.0.0.1:8788 / フロントエンド http://127.0.0.1:5173（Ctrl-C で停止）" "Backend 127.0.0.1:8787 / proxy 127.0.0.1:8788 / frontend http://127.0.0.1:5173 (Ctrl-C para detener)")"
 wait

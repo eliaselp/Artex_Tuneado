@@ -435,8 +435,9 @@ también acepta los sufijos `CONTEXT_WINDOW_K`, `MAX_CONCURRENT`, `KEEP_ALIVE` y
 
 **Concurrencia**: el número de agentes de trabajo por tarea se configura en «Configuración del sistema» (3 por defecto).
 
-**Opciones habituales**: `./start.sh -addr :8787 -proxy :8788` (`-addr` es frontend + API; `-proxy` es el
-proxy de captura de tráfico). El script de inicio pasa las opciones directamente a `scopeweaver`.
+**Opciones habituales**: `./start.sh` enlaza la API/UI en `10.20.30.1:8787` (solo VPN) y el proxy en
+`127.0.0.1:8788` (interno). Cambia la dirección de escucha con `ARTEX_LISTEN_ADDR`.
+El script de inicio pasa las opciones directamente a `scopeweaver`.
 
 ---
 
@@ -472,7 +473,7 @@ El modo demostración solo produce registros simulados claramente etiquetados y 
 ### Ejecución local y pruebas
 
 ```bash
-./dev.sh    # backend(:8787) + traffic proxy(:8788) + frontend next dev(:5173) → http://localhost:5173
+./dev.sh    # backend(127.0.0.1:8787) + traffic proxy(127.0.0.1:8788) + frontend next dev(127.0.0.1:5173) → http://127.0.0.1:5173
 ```
 
 - Backend: `go run ./cmd/artex` (sin `-tags embedui`, el frontend no se integra)
