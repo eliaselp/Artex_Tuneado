@@ -399,6 +399,9 @@ No abras puertos en la interfaz pública; hazlo siempre sobre `iifname "wg0"` y
 
 - La VPN es una capa de acceso, no un sustituto de la autenticación de ScopeWeaver. Mantén la
   contraseña de administrador, los tokens de LLM y las actualizaciones al día.
+- Los puentes Docker (`docker0`, `br-*`) se consideran una red de confianza: cualquier contenedor
+  puede alcanzar servicios del host. Si no usas Ollama del host ni necesitas esa integración,
+  elimina esas dos reglas del script y reaplica la política.
 - HTTP viaja cifrado dentro del túnel WireGuard. Si quieres TLS extremo a extremo, publica 443
   con un certificado y mantén 80 solo para la redirección interna.
 - El puerto UDP de WireGuard debe seguir siendo alcanzable desde Internet; sin él no hay túnel.
