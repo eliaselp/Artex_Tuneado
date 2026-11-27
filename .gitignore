@@ -1,0 +1,41 @@
+# Secrets — never commit
+.api_key_opencode
+.env
+.env.*
+!.env.example
+/config.json
+/jwt.key
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Runtime data
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Binaries and build output
+scopeweaver/scopeweaver
+scopeweaver/scopeweaver.exe
+scopeweaver/scopeweaver.new
+scopeweaver/scopeweaver.old
+scopeweaver/scopeweaver.failed
+scopeweaver/artex
+scopeweaver/artex.new
+scopeweaver/artex.old
+scopeweaver/web/node_modules/
+scopeweaver/web/.next/
+scopeweaver/web/out/
+scopeweaver/server/webui/dist/
+
+# Logs, editor and OS files
+*.log
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
