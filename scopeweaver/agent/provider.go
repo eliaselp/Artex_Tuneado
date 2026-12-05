@@ -200,7 +200,12 @@ func FromEnv() (Config, bool) {
 			case "anthropic":
 				c.APIKey = os.Getenv("ANTHROPIC_API_KEY")
 			default:
-				c.APIKey = os.Getenv("OPENAI_API_KEY")
+				// Experiential Labs gateway key wins over generic OPENAI_API_KEY when set.
+				if v := os.Getenv("EXPLABS_API_KEY"); v != "" {
+					c.APIKey = v
+				} else {
+					c.APIKey = os.Getenv("OPENAI_API_KEY")
+				}
 			}
 		}
 	}
