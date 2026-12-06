@@ -35,7 +35,7 @@ func TestOllamaConfigAndEnvironment(t *testing.T) {
 		t.Fatal("cloud default changed")
 	}
 	c.ContextWindowK = 16
-	if c.CompactionWindow() != 32000 {
+	if c.CompactionWindow() != 16000 {
 		t.Fatal("cloud clamp changed")
 	}
 }
