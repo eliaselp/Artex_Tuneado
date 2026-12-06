@@ -25,6 +25,12 @@ type QueryInput struct {
 	// fresh per Prompt call so it never accumulates across turns.
 	SystemReminder string
 	Tools          *tool.Registry
+	// ToolChoice is an optional provider tool_choice override. ToolChoiceFirstTurn
+	// applies it only to the first model call of the run (turnCount 1), so later
+	// turns can answer normally; with tool_choice=required this guarantees that an
+	// action request starts with an actual tool call instead of fabricated prose.
+	ToolChoice          string
+	ToolChoiceFirstTurn bool
 	// DeferredTools names tools whose schemas are withheld from the model's tool
 	// list (they stay in Tools and are invoked via ExecuteExtraTool). Empty = all
 	// tool schemas sent as usual.
@@ -257,7 +263,11 @@ const (
 	budgetCompletionThresholdDen = 10
 	budgetDiminishingThreshold   = 500
 	escalatedMaxTokens           = 64000
-	maxOutputTokensRecoveryLimit = 3
+	// maxOutputTokensRecoveryLimit caps automatic "continue after max_tokens"
+	// retries per run. 0 (or negative) means unlimited: a small local model may
+	// need many continuations to finish a long turn. The maxLoopIterations
+	// backstop below still prevents a pathological infinite loop.
+	maxOutputTokensRecoveryLimit = 0
 	// maxLoopIterations is a defensive backstop; turnCount counts only tool-turns,
 	// so this only guards against a pathological recovery/continuation loop.
 	maxLoopIterations = 10000
@@ -635,7 +645,7 @@ func (l *loop) handleMaxOutputTokens() bool {
 		l.lastContinue = ContinueMaxOutputTokensEscalate
 		return true
 	}
-	if l.maxOutputTokensRecoveryCount < maxOutputTokensRecoveryLimit {
+	if maxOutputTokensRecoveryLimit <= 0 || l.maxOutputTokensRecoveryCount < maxOutputTokensRecoveryLimit {
 		nudge := llm.UserText(
 			"Output token limit hit. Resume directly — no apology, no recap of what you already wrote. Continue exactly where you left off.")
 		l.messages = append(l.messages, nudge)
@@ -782,11 +792,16 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 	if l.in.SystemReminder != "" {
 		msgs = append([]llm.Message{llm.UserText(l.in.SystemReminder)}, msgs...)
 	}
+	toolChoice := ""
+	if l.in.ToolChoice != "" && (!l.in.ToolChoiceFirstTurn || l.turnCount <= 1) {
+		toolChoice = l.in.ToolChoice
+	}
 	req := llm.CompletionRequest{
 		System:          l.in.System,
 		DynamicBoundary: l.in.DynamicBoundary,
 		Messages:        msgs,
 		Tools:           schemas,
+		ToolChoice:      toolChoice,
 		MaxTokens:       l.maxTokens(),
 		Temperature:     l.in.Temperature,
 	}

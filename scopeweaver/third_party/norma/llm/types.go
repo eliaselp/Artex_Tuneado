@@ -132,9 +132,12 @@ type CompletionRequest struct {
 	DynamicBoundary int
 	Messages        []Message
 	Tools           []ToolSchema
-	MaxTokens       int
-	Temperature     *float64
-	Stop            []string
+	// ToolChoice is an optional OpenAI-style tool_choice override ("auto",
+	// "required", "none"). Empty leaves the provider default.
+	ToolChoice  string
+	MaxTokens   int
+	Temperature *float64
+	Stop        []string
 	// Thinking overrides the provider's thinking mode for THIS request only:
 	// "" inherits Config.ThinkingType; "enabled"/"disabled" force that mode.
 	// Compaction's summary call sets "disabled" so the summarizer never spends

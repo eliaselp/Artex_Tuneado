@@ -48,12 +48,17 @@ func TestMaxOutputTokensRecovery(t *testing.T) {
 	}
 }
 
-func TestMaxOutputTokensRecoveryLimit(t *testing.T) {
-	// Always truncates → must stop after 3 recoveries (no infinite loop).
+func TestMaxOutputTokensRecoveryUnlimited(t *testing.T) {
+	// A small model may need more than the old 3-continuation cap. Five truncated
+	// turns must all be recovered from, then the sixth turn completes normally.
+	m := &scriptedModel{turns: [][]llm.StreamEvent{
+		maxTokensTurn("x1"), maxTokensTurn("x2"), maxTokensTurn("x3"),
+		maxTokensTurn("x4"), maxTokensTurn("x5"), textTurn("done"),
+	}}
 	in := QueryInput{Messages: []llm.Message{llm.UserText("go")}, Tools: tool.NewRegistry(), PermissionMode: permission.ModeBypass, MaxTurns: 20}
-	term := drain(t, in, QueryDeps{CallModel: alwaysModel(maxTokensTurn("x"))})
-	if term.Reason != ReasonCompleted {
-		t.Fatalf("should complete after recovery limit, got %v", term.Reason)
+	term := drain(t, in, QueryDeps{CallModel: m.call})
+	if term.Reason != ReasonCompleted || term.Text != "done" {
+		t.Fatalf("should complete after unlimited recoveries, got %v text=%q", term.Reason, term.Text)
 	}
 	resumes := 0
 	for _, msg := range term.Messages {
@@ -61,8 +66,8 @@ func TestMaxOutputTokensRecoveryLimit(t *testing.T) {
 			resumes++
 		}
 	}
-	if resumes != 3 {
-		t.Fatalf("expected 3 recovery injections, got %d", resumes)
+	if resumes != 5 {
+		t.Fatalf("expected 5 recovery injections, got %d", resumes)
 	}
 }
 

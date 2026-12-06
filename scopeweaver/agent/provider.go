@@ -118,13 +118,13 @@ type RetryConfig struct {
 // compaction would fire every turn; above the cap it would never fire.
 const (
 	defaultWindowK = 200  // conservative fallback when the profile leaves its window unset
-	minWindowK     = 32   // floor so effectiveWindow stays comfortably positive
+	minWindowK     = 16   // floor tuned for the local 16K llama.cpp model
 	maxWindowK     = 1000 // cap at 1M tokens (user request)
 )
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
-// a 200K default; otherwise clamped to [32K, 1M] so compaction stays effective.
+// a 200K default; otherwise clamped to [16K, 1M] so compaction stays effective.
 func (c Config) CompactionWindow() int {
 	k := c.ContextWindowK
 	if c.Provider() == "ollama" {

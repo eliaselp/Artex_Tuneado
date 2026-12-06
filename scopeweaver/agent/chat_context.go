@@ -241,7 +241,10 @@ func (c *chatContextCapture) observe(ctx context.Context, event sidequestion.Req
 		c.measured, c.anchorEstimate = 0, 0
 		c.identity = event.Model.Identity
 	}
-	measured := event.Usage.InputTokens + event.Usage.CacheReadTokens + event.Usage.CacheWriteTokens
+	// InputTokens is the TOTAL prompt size and already includes cache reads/writes
+	// (see llm.Usage: cache fields are a subset). Adding them again double-counts
+	// cached prompt tokens and makes the context inspector look near/over the window.
+	measured := event.Usage.InputTokens
 	if measured > 0 {
 		c.measured = measured
 		c.anchorEstimate = EstimatedChatRequestTokens(event.AnchorRequest)

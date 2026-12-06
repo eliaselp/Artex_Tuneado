@@ -138,17 +138,26 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	defer cleanup()
 
 	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir, locale.FromContext(ctx)), def)
+	// Small local models sometimes answer an action request with prose or a fake
+	// tool result. For the action agents, force the FIRST model call to emit a real
+	// tool call; later turns use normal auto selection so they can finish in text.
+	toolChoice, toolChoiceFirst := "", false
+	if agentKey == "auto" || agentKey == "pentest" {
+		toolChoice, toolChoiceFirst = "required", true
+	}
 	opts := agentcore.Options{
-		Provider:        c.prov,
-		SystemPrompt:    append(system, outputLanguageInstruction(locale.FromContext(ctx))),
-		DynamicBoundary: boundary,
-		Tools:           tools,
-		DeferredTools:   def.Deferred,
-		UnlockSet:       def.Unlock,
-		PermissionMode:  permission.ModeBypass,
-		EnableWebFetch:  true, // Route through capture proxy and trust its CA for re-signed HTTPS certificates.
-		WebFetchProxy:   c.proxyAddr,
-		WebFetchCACert:  c.proxyCACert,
+		Provider:            c.prov,
+		SystemPrompt:        append(system, outputLanguageInstruction(locale.FromContext(ctx))),
+		DynamicBoundary:     boundary,
+		Tools:               tools,
+		ToolChoice:          toolChoice,
+		ToolChoiceFirstTurn: toolChoiceFirst,
+		DeferredTools:       def.Deferred,
+		UnlockSet:           def.Unlock,
+		PermissionMode:      permission.ModeBypass,
+		EnableWebFetch:      true, // Route through capture proxy and trust its CA for re-signed HTTPS certificates.
+		WebFetchProxy:       c.proxyAddr,
+		WebFetchCACert:      c.proxyCACert,
 		// Optional web search: ddgs needs no key, brave-free needs BraveKey, tavily needs TavilyKey.
 		// WebSearchProxy is an independent egress proxy, unrelated to capture MITM; empty means direct.
 		EnableWebSearch:       ws.Enabled,

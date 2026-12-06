@@ -61,7 +61,9 @@ func TestChatContextMeasuredAnchor(t *testing.T) {
 		t.Fatal("actual provider capture missing", views)
 	}
 	view := views[len(views)-1]
-	if view.MeasuredInput != 80 || view.Used < 80 || view.Used == 9999 || view.HistoryRevision != 2 || view.Sequence < 2 {
+	// InputTokens is the total prompt; CacheReadTokens is a subset and must not
+	// be added again (that inflated the inspector past the real window).
+	if view.MeasuredInput != 77 || view.Used < 77 || view.Used == 9999 || view.HistoryRevision != 2 || view.Sequence < 2 {
 		t.Fatal(view)
 	}
 	if view.ProfileID != 4 || view.OutputReserve != 4096 || view.Model != "fixture" {
