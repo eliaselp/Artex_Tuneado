@@ -133,11 +133,13 @@ type CompletionRequest struct {
 	Messages        []Message
 	Tools           []ToolSchema
 	// ToolChoice is an optional OpenAI-style tool_choice override ("auto",
-	// "required", "none"). Empty leaves the provider default.
-	ToolChoice  string
-	MaxTokens   int
-	Temperature *float64
-	Stop        []string
+	// "required", "none"). Empty leaves the provider default. ToolChoiceName
+	// forces one specific function and takes precedence when non-empty.
+	ToolChoice     string
+	ToolChoiceName string
+	MaxTokens      int
+	Temperature    *float64
+	Stop           []string
 	// Thinking overrides the provider's thinking mode for THIS request only:
 	// "" inherits Config.ThinkingType; "enabled"/"disabled" force that mode.
 	// Compaction's summary call sets "disabled" so the summarizer never spends

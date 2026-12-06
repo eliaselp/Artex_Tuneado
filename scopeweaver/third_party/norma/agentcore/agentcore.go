@@ -44,6 +44,9 @@ type Options struct {
 	// action request cannot be answered with fabricated prose or fake tool output.
 	ToolChoice          string
 	ToolChoiceFirstTurn bool
+	// TextLoopTool is a specific tool forced after consecutive text-only
+	// max_tokens truncations, breaking a small model's prose-continuation loop.
+	TextLoopTool string
 
 	// DeferredTools names tools whose schemas are withheld from the model (only
 	// their names surface, e.g. via tool.RenderDeferredToolsBlock placed in the
@@ -497,6 +500,7 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		Tools:               s.registry,
 		ToolChoice:          s.opts.ToolChoice,
 		ToolChoiceFirstTurn: s.opts.ToolChoiceFirstTurn,
+		TextLoopTool:        s.opts.TextLoopTool,
 		DeferredTools:       s.opts.DeferredTools,
 		MaxTokens:           s.opts.MaxTokens,
 		Temperature:         s.opts.Temperature,

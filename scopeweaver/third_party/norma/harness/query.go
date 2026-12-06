@@ -31,6 +31,10 @@ type QueryInput struct {
 	// action request starts with an actual tool call instead of fabricated prose.
 	ToolChoice          string
 	ToolChoiceFirstTurn bool
+	// TextLoopTool is a specific tool to force after consecutive text-only
+	// max_tokens truncations. The harness discards the partial prose and retries
+	// with that exact tool, breaking a small model's "keep writing" loop.
+	TextLoopTool string
 	// DeferredTools names tools whose schemas are withheld from the model's tool
 	// list (they stay in Tools and are invoked via ExecuteExtraTool). Empty = all
 	// tool schemas sent as usual.
@@ -243,6 +247,11 @@ type loop struct {
 	turnCount       int
 	boundaryCount   int       // boundary markers already seen, so Recorder fires once each
 	startTime       time.Time // loop start, for MaxDuration (wall-clock budget)
+	// textOnlyTruncations counts consecutive max_tokens turns with no tool call.
+	// forceToolName is the exact function forced on the next request after the
+	// text-loop breaker fires.
+	textOnlyTruncations int
+	forceToolName       string
 
 	// settlement (wrap-up) phase state, entered when a budget is hit
 	settling     bool
@@ -268,6 +277,9 @@ const (
 	// need many continuations to finish a long turn. The maxLoopIterations
 	// backstop below still prevents a pathological infinite loop.
 	maxOutputTokensRecoveryLimit = 0
+	// textLoopTruncationLimit is how many consecutive text-only max_tokens turns
+	// are tolerated before the breaker discards the prose and forces TextLoopTool.
+	textLoopTruncationLimit = 2
 	// maxLoopIterations is a defensive backstop; turnCount counts only tool-turns,
 	// so this only guards against a pathological recovery/continuation loop.
 	maxLoopIterations = 10000
@@ -462,11 +474,18 @@ func (l *loop) run() {
 		// These continuations are retries of the same turn (they do not advance
 		// turnCount).
 		if stopReason == "max_tokens" && len(toolUses) == 0 {
+			l.textOnlyTruncations++
+			if l.in.TextLoopTool != "" && l.textOnlyTruncations >= textLoopTruncationLimit {
+				l.breakTextLoop()
+				continue
+			}
 			if l.handleMaxOutputTokens() {
 				continue
 			}
 			// recovery exhausted: surface the truncated turn as completion.
 		} else {
+			l.textOnlyTruncations = 0
+			l.forceToolName = ""
 			l.maxOutputTokensOverride = 0
 		}
 
@@ -658,6 +677,51 @@ func (l *loop) handleMaxOutputTokens() bool {
 	return false
 }
 
+// breakTextLoop discards the prose-only tail and forces one exact tool call.
+// It keeps the most recent real user prompt (and any tool results after it), so
+// the model still has the objective but cannot keep extending its own text.
+func (l *loop) breakTextLoop() {
+	lastUser := -1
+	for i := len(l.messages) - 1; i >= 0; i-- {
+		m := l.messages[i]
+		if m.Role != llm.RoleUser || messageHasToolResult(m) || isMaxOutputNudge(m) {
+			continue
+		}
+		lastUser = i
+		break
+	}
+	if lastUser >= 0 {
+		kept := append([]llm.Message{}, l.messages[:lastUser+1]...)
+		for _, m := range l.messages[lastUser+1:] {
+			if messageHasToolResult(m) {
+				kept = append(kept, m)
+			}
+		}
+		l.messages = kept
+	}
+	nudge := llm.UserText(fmt.Sprintf(
+		"STOP: you hit the output limit twice without calling a tool. The previous prose was discarded. Do not write commands, plans, or explanations. Call the tool %q now with the task objective.",
+		l.in.TextLoopTool))
+	l.messages = append(l.messages, nudge)
+	l.record(nudge, llm.Usage{})
+	l.forceToolName = l.in.TextLoopTool
+	l.textOnlyTruncations = 0
+	l.lastContinue = ContinueTextLoopBreaker
+}
+
+func messageHasToolResult(m llm.Message) bool {
+	for _, b := range m.Content {
+		if b.Type == llm.BlockToolResult {
+			return true
+		}
+	}
+	return false
+}
+
+func isMaxOutputNudge(m llm.Message) bool {
+	return m.Role == llm.RoleUser && strings.HasPrefix(m.Text(), "Output token limit hit.")
+}
+
 // checkBudgetContinue continues with a nudge while under 90% of budget and not
 // in diminishing returns; otherwise stops.
 func (l *loop) checkBudgetContinue() bool {
@@ -793,7 +857,8 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 		msgs = append([]llm.Message{llm.UserText(l.in.SystemReminder)}, msgs...)
 	}
 	toolChoice := ""
-	if l.in.ToolChoice != "" && (!l.in.ToolChoiceFirstTurn || l.turnCount <= 1) {
+	toolChoiceName := l.forceToolName
+	if toolChoiceName == "" && l.in.ToolChoice != "" && (!l.in.ToolChoiceFirstTurn || l.turnCount <= 1) {
 		toolChoice = l.in.ToolChoice
 	}
 	req := llm.CompletionRequest{
@@ -802,6 +867,7 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 		Messages:        msgs,
 		Tools:           schemas,
 		ToolChoice:      toolChoice,
+		ToolChoiceName:  toolChoiceName,
 		MaxTokens:       l.maxTokens(),
 		Temperature:     l.in.Temperature,
 	}

@@ -71,6 +71,46 @@ func TestMaxOutputTokensRecoveryUnlimited(t *testing.T) {
 	}
 }
 
+func TestTextLoopBreakerForcesTool(t *testing.T) {
+	turns := [][]llm.StreamEvent{
+		maxTokensTurn("prose 1"),
+		maxTokensTurn("prose 2"),
+		toolTurn("call_1", "Bash", `{"command":"echo ok"}`),
+		textTurn("done"),
+	}
+	var calls []llm.CompletionRequest
+	deps := QueryDeps{CallModel: func(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+		calls = append(calls, req)
+		evs := turns[len(calls)-1]
+		return func(yield func(llm.StreamEvent, error) bool) {
+			for _, e := range evs {
+				if !yield(e, nil) {
+					return
+				}
+			}
+		}
+	}}
+	in := QueryInput{
+		Messages:       []llm.Message{llm.UserText("analiza el objetivo")},
+		Tools:          tool.NewRegistry(tool.NewBash()),
+		PermissionMode: permission.ModeBypass,
+		WorkingDir:     t.TempDir(),
+		TextLoopTool:   "Bash",
+	}
+	term := drain(t, in, deps)
+	if term.Reason != ReasonCompleted || term.Text != "done" {
+		t.Fatalf("terminal=%+v", term)
+	}
+	if len(calls) < 3 || calls[2].ToolChoiceName != "Bash" {
+		t.Fatalf("third call must force Bash, calls=%d req=%+v", len(calls), calls)
+	}
+	for _, m := range term.Messages {
+		if strings.Contains(m.Text(), "prose 1") || strings.Contains(m.Text(), "prose 2") {
+			t.Fatalf("text-only prose survived the breaker: %+v", term.Messages)
+		}
+	}
+}
+
 func TestTokenBudgetContinuation(t *testing.T) {
 	in := QueryInput{
 		Messages: []llm.Message{llm.UserText("go")}, Tools: tool.NewRegistry(),

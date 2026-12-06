@@ -145,6 +145,19 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if agentKey == "auto" || agentKey == "pentest" {
 		toolChoice, toolChoiceFirst = "required", true
 	}
+	// After two prose-only truncations, force the action the agent should have
+	// taken instead of letting it continue the same text forever.
+	textLoopTool := ""
+	switch agentKey {
+	case "auto":
+		if hasToolNamed(tools, "spawn_task") {
+			textLoopTool = "spawn_task"
+		}
+	case "pentest":
+		if hasToolNamed(tools, "Bash") {
+			textLoopTool = "Bash"
+		}
+	}
 	opts := agentcore.Options{
 		Provider:            c.prov,
 		SystemPrompt:        append(system, outputLanguageInstruction(locale.FromContext(ctx))),
@@ -152,6 +165,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		Tools:               tools,
 		ToolChoice:          toolChoice,
 		ToolChoiceFirstTurn: toolChoiceFirst,
+		TextLoopTool:        textLoopTool,
 		DeferredTools:       def.Deferred,
 		UnlockSet:           def.Unlock,
 		PermissionMode:      permission.ModeBypass,
@@ -218,4 +232,13 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		}
 	})
 	return text, err
+}
+
+func hasToolNamed(tools []actool.CoreTool, name string) bool {
+	for _, t := range tools {
+		if t.Name() == name {
+			return true
+		}
+	}
+	return false
 }

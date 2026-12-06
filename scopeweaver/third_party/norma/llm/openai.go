@@ -44,10 +44,11 @@ type oaThinking struct {
 }
 
 type oaReq struct {
-	Model      string      `json:"model"`
-	Messages   []oaMessage `json:"messages"`
-	Tools      []oaTool    `json:"tools,omitempty"`
-	ToolChoice string      `json:"tool_choice,omitempty"`
+	Model             string      `json:"model"`
+	Messages          []oaMessage `json:"messages"`
+	Tools             []oaTool    `json:"tools,omitempty"`
+	ToolChoice        any         `json:"tool_choice,omitempty"`
+	ParallelToolCalls *bool       `json:"parallel_tool_calls,omitempty"`
 	// MaxTokens and MaxCompletionTokens are mutually exclusive: buildBody fills
 	// exactly one of them per Config.MaxTokensField, and omitempty drops the
 	// other. Sending both would make OpenAI reject the request.
@@ -232,13 +233,28 @@ func (p *openaiProvider) buildBody(req CompletionRequest, stream bool) ([]byte, 
 	msgs := toOpenAIMessages(joinSystem(req.System), req.Messages)
 	msgs = sanitizeOpenAIMessages(msgs, thinking)
 
+	var toolChoice any
+	var parallelToolCalls *bool
+	if req.ToolChoiceName != "" {
+		toolChoice = map[string]any{
+			"type":     "function",
+			"function": map[string]any{"name": req.ToolChoiceName},
+		}
+		// A forced function must not be emitted N times in parallel; otherwise a
+		// breaker that forces spawn_task could create duplicate child tasks.
+		disabled := false
+		parallelToolCalls = &disabled
+	} else if req.ToolChoice != "" {
+		toolChoice = req.ToolChoice
+	}
 	body := oaReq{
-		Model:       p.cfg.Model,
-		Messages:    msgs,
-		ToolChoice:  req.ToolChoice,
-		Temperature: req.Temperature,
-		Stop:        req.Stop,
-		Stream:      stream,
+		Model:             p.cfg.Model,
+		Messages:          msgs,
+		ToolChoice:        toolChoice,
+		ParallelToolCalls: parallelToolCalls,
+		Temperature:       req.Temperature,
+		Stop:              req.Stop,
+		Stream:            stream,
 	}
 	// The output cap goes into exactly one key. Reasoning models accept only
 	// "max_completion_tokens"; everything else still takes "max_tokens", which
