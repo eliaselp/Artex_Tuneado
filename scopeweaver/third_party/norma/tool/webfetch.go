@@ -5,12 +5,15 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,14 +68,49 @@ func NewWebFetch(cfg WebFetchConfig) CoreTool {
 	})
 }
 
-const maxFetchBytes = 2 << 20 // 2 MiB
+const (
+	maxFetchBytes = 2 << 20 // 2 MiB
+
+	// defaultWebFetchTimeout is the per-attempt budget for a WebFetch request.
+	// Tor and slow targets often need more than the previous hard-coded 30s.
+	defaultWebFetchTimeout = 90 * time.Second
+	webFetchAttempts       = 2
+	webFetchRetryDelay     = 2 * time.Second
+)
+
+// webFetchTimeout returns the per-attempt timeout, configurable with
+// WEBFETCH_TIMEOUT_SECONDS (10..300, default 90).
+func webFetchTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("WEBFETCH_TIMEOUT_SECONDS"))
+	if raw == "" {
+		return defaultWebFetchTimeout
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds < 10 || seconds > 300 {
+		return defaultWebFetchTimeout
+	}
+	return time.Duration(seconds) * time.Second
+}
 
 // newFetchClient returns an HTTP client honoring the proxy / TLS config.
 func newFetchClient(cfg WebFetchConfig) *http.Client {
-	if cfg.Proxy == "" && !cfg.InsecureTLS && cfg.CACert == "" {
-		return &http.Client{}
+	timeout := webFetchTimeout()
+	headerTimeout := timeout - 15*time.Second
+	if headerTimeout < 10*time.Second {
+		headerTimeout = 10 * time.Second
 	}
-	tr := &http.Transport{}
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   20 * time.Second,
+		ResponseHeaderTimeout: headerTimeout,
+		IdleConnTimeout:       90 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   10,
+	}
 	if cfg.Proxy != "" {
 		if pu, err := url.Parse(cfg.Proxy); err == nil {
 			tr.Proxy = http.ProxyURL(pu)
@@ -122,6 +160,39 @@ func proxyLikelyErr(err error) bool {
 		}
 	}
 	return false
+}
+
+// retryableFetchError reports whether a failed GET is worth one more attempt.
+// Caller cancellation is never retried; the caller's own deadline is checked
+// separately before retrying.
+func retryableFetchError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	for _, p := range []string{
+		"timeout", "connection reset", "broken pipe", "unexpected eof",
+		"eof", "tls handshake timeout", "temporary failure", "server misbehaving",
+	} {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func sleepBeforeRetry(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // staticAssetExts are file extensions WebFetch refuses: linked resources (scripts,
@@ -179,30 +250,63 @@ func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *
 		if ext := staticAssetExt(in.URL); ext != "" {
 			return Errorf("Error: WebFetch does not fetch static assets (" + ext + " file). It reads HTML pages, documentation, and API responses — not linked resources like scripts, styles, images, or fonts. Fetch the page that references this asset instead."), nil
 		}
-		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil)
-		if err != nil {
-			return Errorf("Error: " + err.Error()), nil
-		}
-		req.Header.Set("user-agent", "norma/0.4")
-		resp, err := client.Do(req)
-		// One direct retry when the proxied attempt failed for a proxy-caused reason.
-		// A non-proxy error (bad host, caller timeout/cancel) is returned as-is — a
-		// direct retry wouldn't fix it. The direct response is NOT captured by the proxy.
-		if err != nil && direct != nil && proxyLikelyErr(err) {
-			if r2, e2 := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil); e2 == nil {
-				r2.Header.Set("user-agent", "norma/0.4")
-				if resp2, err2 := direct.Do(r2); err2 == nil {
-					resp, err = resp2, nil
-				} else {
-					err = err2 // surface the direct failure (more representative of the target)
+		timeout := webFetchTimeout()
+		var (
+			resp    *http.Response
+			cancel  context.CancelFunc
+			lastErr error
+		)
+		for attempt := 1; attempt <= webFetchAttempts; attempt++ {
+			useClient := client
+			// If the recording/MITM proxy caused the previous failure, retry
+			// without it. Timeouts and caller cancellation are not proxy errors.
+			if attempt > 1 && direct != nil && proxyLikelyErr(lastErr) {
+				useClient = direct
+			}
+
+			var cctx context.Context
+			cctx, cancel = context.WithTimeout(ctx, timeout)
+			req, reqErr := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil)
+			if reqErr != nil {
+				cancel()
+				return Errorf("Error: " + reqErr.Error()), nil
+			}
+			req.Header.Set("user-agent", "norma/0.4")
+			resp, lastErr = useClient.Do(req)
+			if lastErr == nil {
+				// A transient gateway/challenge response is worth one retry.
+				if attempt < webFetchAttempts && (resp.StatusCode == http.StatusBadGateway ||
+					resp.StatusCode == http.StatusServiceUnavailable ||
+					resp.StatusCode == http.StatusGatewayTimeout) {
+					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
+					_ = resp.Body.Close()
+					cancel()
+					if !sleepBeforeRetry(ctx, webFetchRetryDelay) {
+						lastErr = ctx.Err()
+						break
+					}
+					continue
 				}
+				break
+			}
+
+			cancel()
+			if ctx.Err() != nil || attempt == webFetchAttempts {
+				break
+			}
+			// Retry either a transient network error on the same client or a
+			// proxy-caused error that can be bypassed with the direct client.
+			if !retryableFetchError(lastErr) && !(direct != nil && proxyLikelyErr(lastErr)) {
+				break
+			}
+			if !sleepBeforeRetry(ctx, webFetchRetryDelay) {
+				break
 			}
 		}
-		if err != nil {
-			return Errorf("Error fetching URL: " + err.Error()), nil
+		if lastErr != nil {
+			return Errorf("Error fetching URL: " + lastErr.Error()), nil
 		}
+		defer cancel()
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes))
 
