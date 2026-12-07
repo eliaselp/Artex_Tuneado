@@ -12,15 +12,51 @@ func TestBuiltinPromptLanguageAndInterpolation(t *testing.T) {
 	old := PromptOverride
 	PromptOverride = nil
 	defer func() { PromptOverride = old }()
-	en := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: "用户目标 / 원문"}, locale.En)
-	ko := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: "用户目标 / 원문"}, locale.Ko)
-	if !strings.Contains(en, "You are the planner") || !strings.Contains(ko, "당신은") {
+	en := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: "用户目标 / 원문"}, locale.En)
+	ko := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: "用户目标 / 원문"}, locale.Ko)
+	if !strings.Contains(en, "You are the main agent") || !strings.Contains(ko, "당신은") {
 		t.Fatal("prompt language selection failed")
 	}
 	for _, text := range []string{en, ko} {
 		if !strings.Contains(text, "用户目标 / 원문") || strings.Contains(text, "{{.Goal}}") {
 			t.Fatal("goal altered or not interpolated")
 		}
+	}
+
+	// The planner system prompt must not depend on the task objective: the
+	// objective is part of the round's user input instead.
+	plannerA := plannerSystem("goal A", "/data", "/work", locale.En)
+	plannerB := plannerSystem("goal B", "/data", "/work", locale.En)
+	if plannerA != plannerB {
+		t.Fatal("planner system prompt changes with the task goal")
+	}
+	if strings.Contains(plannerA, "goal A") || strings.Contains(plannerA, "{{.Goal}}") {
+		t.Fatal("planner system prompt still contains the task goal")
+	}
+	if !strings.Contains(plannerA, "graph_overview.task.goal") {
+		t.Fatal("planner system prompt lost the static objective pointer")
+	}
+}
+
+func TestPlannerObjectiveTravelsInUserInput(t *testing.T) {
+	if strings.Contains(plannerDefaultTmpl, "{{.Goal}}") {
+		t.Fatal("planner system template still interpolates the task goal")
+	}
+	if !strings.Contains(plannerDefaultTmpl, "graph_overview.task.goal") {
+		t.Fatal("planner system template lost the static objective pointer")
+	}
+	for _, lang := range locale.Languages() {
+		objective := "objective-" + string(lang)
+		got := plannerTaskObjective(objective, lang)
+		if !strings.Contains(got, objective) {
+			t.Fatalf("%s planner user input lost the objective: %q", lang, got)
+		}
+		if !strings.HasPrefix(got, locale.Text(lang, "Task objective:\n")) || !strings.HasSuffix(got, "\n\n") {
+			t.Fatalf("%s planner objective framing changed: %q", lang, got)
+		}
+	}
+	if got := plannerTaskObjective("  ", locale.En); got != "" {
+		t.Fatalf("blank objective should not create a prefix: %q", got)
 	}
 }
 
@@ -109,7 +145,7 @@ func TestAllShippedBuiltinPromptTranslations(t *testing.T) {
 	PromptOverride = nil
 	defer func() { PromptOverride = old }()
 	raw := "用户目标 / 원문 / {{.Goal}}"
-	rendered := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: raw}, locale.ZhHans)
+	rendered := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: raw}, locale.ZhHans)
 	if !strings.Contains(rendered, "你是") || !strings.Contains(rendered, raw) || strings.Contains(rendered, "%!") {
 		t.Fatalf("Chinese interpolation corrupted: %s", rendered)
 	}
@@ -117,7 +153,7 @@ func TestAllShippedBuiltinPromptTranslations(t *testing.T) {
 		t.Fatal("Chinese raw-content boundary missing")
 	}
 	for _, lang := range locale.Languages() {
-		rendered := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: raw}, lang)
+		rendered := renderSystem("mainagent", mainAgentDefaultTmpl, MainVars{Goal: raw}, lang)
 		if !strings.Contains(rendered, raw) || strings.Contains(rendered, "%!") {
 			t.Fatalf("%s interpolation altered raw goal", lang)
 		}

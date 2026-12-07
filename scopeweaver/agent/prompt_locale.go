@@ -13,8 +13,8 @@ var legacyPromptDefaults = map[string]string{
 	"12bb69ee0886c4fb9beb936d882021a91104860f1da69a5e3eda3d9e345cd399": mainAgentDefaultTmpl,
 	"14e163f4a44da9fee20a214048a607adc3659b2025275569eb512532ca8c15d5": plannerDefaultTmpl,
 	"15a5f07317e1aafec9a801d818ab122f3cc15d484b1330db54fd9582b4f2471d": plannerDefaultTmpl, // prior Japanese stock planner
-	"1c8169ae5210b3637567bd18db3263706839f0a5f818d050d7d43866766a3828": workerDefaultTmpl, // prior Japanese stock worker
-	"2157083f36a87d5255308054d35492172542b9b5c99780a7e5db1e122b6eacac": workerDefaultTmpl, // prior zh-Hans stock worker (bare-items add_intent era)
+	"1c8169ae5210b3637567bd18db3263706839f0a5f818d050d7d43866766a3828": workerDefaultTmpl,  // prior Japanese stock worker
+	"2157083f36a87d5255308054d35492172542b9b5c99780a7e5db1e122b6eacac": workerDefaultTmpl,  // prior zh-Hans stock worker (bare-items add_intent era)
 	"2613bf7d5d9fdc2f549667355eb747d92f53de2be3756a57361732aed8fd7ebe": settleWrapUpPrompt,
 	"43f6f9af07ba51cec83a25b08887b6bcd45c691197a9b1c9df2d32e10b52748d": plannerDefaultTmpl, // prior zh-Hans stock planner (facts/intents parent_ids era)
 	"52333c82468d757ce3818c8c88379f9d1e7488d9bc388d116abc3423fe9529fa": mainAgentWrapUpDefault,
@@ -28,14 +28,15 @@ var legacyPromptDefaults = map[string]string{
 	"a54bd5713b1c121d0f2ff3a72e0304820b1368c4b4b8159d5d651895663ac652": pentestDefaultTmpl,
 	"b0f24100fa4661d5df99160b64c954d4bebf374c70f98ac8f81bb4396e63bab6": workerDefaultTmpl, // prior English stock worker
 	"b2a71b82243607337b19f0642317fed88c144d536412d80eaaf90807f2905a1d": autoDefaultTmpl,
+	"c2c3d0638e9f90eb9948074c2262dc9af907b038d37b68e6940eacd177c16a70": plannerDefaultTmpl, // prior English stock planner (objective in system prompt)
 	"bbefbdf2059d09703a0c6c665d4b4734f99c4df270974bb10c795d987b672343": workerTaskTimeoutDefault,
 	"d002b51c2a5c42f8197714f5b86b11539f85c3451a19e87472e8483ed0adfd76": plannerTaskTimeoutDefault,
 	"d08326aa9fbd9a1367e716cf7ef46533e9096e9a56493f77d364efbf696f7fe0": RetesterDefaultPrompt,
 	"d24489da70bb388bb00f3ae647a9d937b45f60b3b5ca9c9a09caff75cdd69e5a": plannerDefaultTmpl, // prior English stock planner
 	"df4278942ff84cdd219e6301be09af23ebc209a35d6dd2d45483ff3b5fd8b43b": plannerDefaultTmpl, // prior Korean stock planner
-	"e6b5c4d123a6863a1892ebb328faa3740689ea774ab3476dc2b254739afc5467": workerDefaultTmpl, // prior Spanish stock worker
+	"e6b5c4d123a6863a1892ebb328faa3740689ea774ab3476dc2b254739afc5467": workerDefaultTmpl,  // prior Spanish stock worker
 	"e82013ede59cb614844e430dd9a3ba69254eb317053f98b5d0a338b70e95862f": plannerDefaultTmpl, // prior Spanish stock planner
-	"fc96bfa719979368e5d84196c783b531ef33cb11dc295db2867a0264e6e1ec01": workerDefaultTmpl, // prior Traditional Chinese stock worker
+	"fc96bfa719979368e5d84196c783b531ef33cb11dc295db2867a0264e6e1ec01": workerDefaultTmpl,  // prior Traditional Chinese stock worker
 }
 
 // CanonicalBuiltinPrompt returns canonical English only for an exact stock
