@@ -80,6 +80,15 @@ func TestSameProviderRetryDisabled(t *testing.T) {
 	}
 }
 
+// -2 means "retry until the run context is cancelled", not "unset" and not a
+// finite count.
+func TestSameProviderRetryUnlimited(t *testing.T) {
+	retries, _ := sameProviderRetryPolicy(agent.RetryConfig{StreamAttempts: -2})
+	if retries != unlimitedStreamRetries {
+		t.Fatalf("retries=%d, want %d (unlimited)", retries, unlimitedStreamRetries)
+	}
+}
+
 // Values beyond the sane range are clamped on the way into the DB, so a hostile
 // or fat-fingered payload can't park a worker for a day.
 func TestRetryRuleClamp(t *testing.T) {

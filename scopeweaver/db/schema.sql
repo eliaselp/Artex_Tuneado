@@ -1543,3 +1543,12 @@ ALTER TABLE chat_control_gates ADD COLUMN IF NOT EXISTS closed BOOLEAN NOT NULL 
 ALTER TABLE chat_control_inputs ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en';
 ALTER TABLE chat_control_runs ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en';
 ALTER TABLE chat_control_inputs ADD COLUMN IF NOT EXISTS source_kind TEXT NOT NULL DEFAULT 'user';
+
+-- Default LLM retry policy tuned for slow/local model servers: a model reload
+-- can take minutes, so transient connection/5xx errors wait indefinitely (the
+-- run context is the only stop). Deterministic errors and empty responses keep
+-- finite budgets to avoid burning tokens in a loop.
+INSERT INTO settings(key, value) VALUES (
+    'llm_retry_policy',
+    '{"connect":{"attempts":-2,"interval_ms":20000},"empty":{"attempts":20,"interval_ms":20000},"stream":{"attempts":-2,"interval_ms":20000},"breaker":{"attempts":-1,"interval_ms":0},"intent":{"attempts":5,"interval_ms":60000}}'
+) ON CONFLICT (key) DO NOTHING;

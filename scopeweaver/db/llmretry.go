@@ -13,7 +13,9 @@ const settingLLMRetryPolicy = "llm_retry_policy"
 
 // RetryRule is one layer's knob pair. The zero value means "unset":
 //
-// Attempts: 0 uses the built-in count; -1 disables this retry layer; >0 uses the supplied count.
+// Attempts: 0 uses the built-in count; -1 disables this retry layer;
+// -2 retries until the request context is cancelled (no attempt or time cap);
+// >0 uses the supplied count.
 // IntervalMS: 0 uses the original strategy (usually exponential backoff); >0 sets a fixed millisecond interval.
 //
 // -1 explicitly disables retries because 0 already means unconfigured.
@@ -21,6 +23,12 @@ type RetryRule struct {
 	Attempts   int `json:"attempts"`
 	IntervalMS int `json:"interval_ms"`
 }
+
+// retryUnlimited is the sentinel for "retry until the run context ends".
+// It is deliberately negative so the positive attempt cap still applies to
+// explicit counts, while cancellation (user Stop, shutdown) remains the only
+// thing that stops an unlimited layer.
+const retryUnlimited = -2
 
 // Interval returns the configured fixed interval, or 0 when unset (caller keeps
 // its own default ladder).
@@ -52,9 +60,10 @@ const (
 )
 
 // Clamped returns the rule with out-of-range values pulled back into the sane
-// band (attempts within [-1, 20], interval within [0, 1h]).
+// band (attempts within [-2, 20], interval within [0, 1h]). Values below -2 are
+// treated as an explicit disable (-1) so a typo cannot silently mean "forever".
 func (r RetryRule) Clamped() RetryRule {
-	if r.Attempts < -1 {
+	if r.Attempts < retryUnlimited {
 		r.Attempts = -1
 	}
 	if r.Attempts > maxRetryAttempts {
@@ -81,10 +90,12 @@ func (o RetryOverride) Clamped() RetryOverride {
 // Breaker and Intent are process-wide by nature and live only here.
 type LLMRetryPolicy struct {
 	// Connect: SDK connection retries before streaming (reset/timeout/429/5xx). Default 3, exponential backoff.
+	// -1 disables; -2 retries until the run context is cancelled.
 	Connect RetryRule `json:"connect"`
 	// Empty: SDK retries completed responses without content blocks (OpenAI format only). Default 2, exponential backoff.
 	Empty RetryRule `json:"empty"`
 	// Stream: same-provider safety-window replay before any output is delivered. Default 2, exponential 0.5s to 4s.
+	// -1 disables; -2 retries until the run context is cancelled.
 	Stream RetryRule `json:"stream"`
 	// Breaker: pool circuit breaker. Attempts is consecutive transient failures before tripping (default 3; -1 disables transient trips).
 	// Hard failures such as insufficient balance/invalid keys still trip immediately. IntervalMS is fixed cooldown; 0 uses 1/5/30min tiers.

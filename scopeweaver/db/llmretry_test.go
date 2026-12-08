@@ -64,6 +64,18 @@ func TestProfileRetryRoundTrip(t *testing.T) {
 	}
 }
 
+// -2 is the unlimited sentinel and must survive clamping; values below it are
+// an explicit disable (-1), never "forever".
+func TestRetryRuleUnlimitedSentinel(t *testing.T) {
+	want := RetryRule{Attempts: -2, IntervalMS: 20_000}
+	if got := want.Clamped(); got != want {
+		t.Fatalf("clamped=%+v, want %+v", got, want)
+	}
+	if got := (RetryRule{Attempts: -3}).Clamped(); got.Attempts != -1 {
+		t.Fatalf("attempts=%d, want -1 (disable) for out-of-range negative", got.Attempts)
+	}
+}
+
 // Out-of-range values are clamped on the way in, so the DB CHECK constraint is
 // never what the user hears about.
 func TestProfileRetryClampedOnSave(t *testing.T) {

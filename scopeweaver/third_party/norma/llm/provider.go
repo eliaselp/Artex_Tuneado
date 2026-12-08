@@ -68,8 +68,9 @@ type Config struct {
 	Proxy string
 	// MaxRetries bounds transient-failure retries on the model request
 	// establishment (connection reset / timeout / 429 / 5xx). 0 = default 3;
-	// negative disables retrying. Only the pre-stream phase is retried (safe);
-	// a mid-stream drop is surfaced as an error.
+	// negative disables retrying; -2 retries until the request context is
+	// cancelled (no attempt or time cap). Only the pre-stream phase is retried
+	// (safe); a mid-stream drop is surfaced as an error.
 	MaxRetries int
 	// RetryInterval, when > 0, replaces the exponential backoff between
 	// establishment retries with this FIXED wait. 0 (default) keeps the
@@ -110,8 +111,12 @@ type Config struct {
 	limiter *rateLimiter // built from RateLimit by NewProvider; shared via the provider
 }
 
-// retries returns the effective retry count (0 → default 3; negative → 0).
+// retries returns the effective retry count (0 → default 3; -1 → 0;
+// -2 → retry until the request context is cancelled; other negatives → 0).
 func (c Config) retries() int {
+	if c.MaxRetries == -2 {
+		return unlimitedRetries
+	}
 	if c.MaxRetries == 0 {
 		return 3
 	}
@@ -120,6 +125,11 @@ func (c Config) retries() int {
 	}
 	return c.MaxRetries
 }
+
+// unlimitedRetries is the effective attempt count for the -2 sentinel. At the
+// 20s fixed interval this is far beyond any real recovery window; the actual
+// stop is context cancellation (user Stop, shutdown), not this number.
+const unlimitedRetries = 1 << 30
 
 // retryDelay is the wait before establishment retry number attempt (0-based):
 // the configured fixed interval when set, the exponential ladder otherwise.
@@ -131,8 +141,11 @@ func (c Config) retryDelay(attempt int) time.Duration {
 }
 
 // emptyRetries returns the effective empty-response retry count
-// (0 → default emptyResponseRetries; negative → 0).
+// (0 → default emptyResponseRetries; -1 → 0; -2 → until context cancellation).
 func (c Config) emptyRetries() int {
+	if c.EmptyResponseRetries == -2 {
+		return unlimitedRetries
+	}
 	if c.EmptyResponseRetries == 0 {
 		return emptyResponseRetries
 	}

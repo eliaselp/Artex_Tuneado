@@ -412,6 +412,11 @@ func streamEventCommitsOutput(event llm.StreamEvent) bool {
 // absorbs transient failures before rerunning the whole intent. Profile/global retry settings may override it.
 const sameProviderStreamRetries = 2
 
+// unlimitedStreamRetries is the effective count for the -2 sentinel: retry
+// transient precommit failures until the run context is cancelled. It is not a
+// literal attempt budget; the stop is cancellation, not this number.
+const unlimitedStreamRetries = 1 << 30
+
 // sameProviderRetryBackoff is the default delay before attempt: 0.5s, 1s, and so on, capped at 4s.
 // It follows the SDK's exponential pattern with a lower cap to keep worker wrap-up/cancellation responsive.
 // A variable lets tests replace backoff with zero delay.
@@ -424,7 +429,10 @@ var sameProviderRetryBackoff = func(attempt int) time.Duration {
 // With neither configured, behavior is identical to the original implementation.
 func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int) time.Duration) {
 	retries, backoff = sameProviderStreamRetries, sameProviderRetryBackoff
-	if r.StreamAttempts != 0 {
+	switch {
+	case r.StreamAttempts == -2:
+		retries = unlimitedStreamRetries
+	case r.StreamAttempts != 0:
 		retries = max(r.StreamAttempts, 0)
 	}
 	if r.StreamInterval > 0 {

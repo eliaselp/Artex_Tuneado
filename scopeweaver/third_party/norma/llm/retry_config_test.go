@@ -61,6 +61,17 @@ func TestRetryFixedIntervalAndDisable(t *testing.T) {
 	}
 }
 
+// -2 is the explicit "until context cancellation" sentinel, distinct from
+// "unset" (0) and "disabled" (-1).
+func TestRetryUnlimitedSentinel(t *testing.T) {
+	if got := (Config{MaxRetries: -2}).retries(); got != unlimitedRetries {
+		t.Fatalf("retries=%d, want %d (unlimited)", got, unlimitedRetries)
+	}
+	if got := (Config{EmptyResponseRetries: -2}).emptyRetries(); got != unlimitedRetries {
+		t.Fatalf("emptyRetries=%d, want %d (unlimited)", got, unlimitedRetries)
+	}
+}
+
 // MaxRetries bounds the establishment attempts end to end: a server that always
 // 503s is hit exactly MaxRetries+1 times, and the fixed interval keeps the test
 // fast (the default ladder would spend 0.5+1+2s here).
@@ -81,6 +92,34 @@ func TestDoStreamHonorsConfiguredRetries(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("calls=%d, want 2 (1 attempt + 1 retry)", calls.Load())
+	}
+}
+
+// -2 must keep retrying past the old 3-attempt ceiling: a server that fails five
+// times and then recovers must be reached, not abandoned.
+func TestDoStreamUnlimitedRetriesRecovers(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n <= 5 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	cfg := Config{
+		Format: FormatOpenAI, BaseURL: srv.URL, APIKey: "k", Model: "m",
+		MaxRetries: -2, RetryInterval: time.Millisecond,
+		HTTPClient: srv.Client(),
+	}
+	resp, err := doStream(context.Background(), cfg, srv.URL, []byte(`{}`), func(*http.Request) {}, "openai")
+	if err != nil {
+		t.Fatalf("doStream: %v", err)
+	}
+	resp.Body.Close()
+	if calls.Load() != 6 {
+		t.Fatalf("calls=%d, want 6 (5 failures + recovery)", calls.Load())
 	}
 }
 

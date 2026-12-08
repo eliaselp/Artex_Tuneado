@@ -99,6 +99,7 @@ type Config struct {
 type RetryConfig struct {
 	// ConnectAttempts/ConnectInterval cover pre-stream connection reset/timeout/429/5xx,
 	// mapping to llm.Config.MaxRetries/RetryInterval: default 3, exponential 0.5s to 8s.
+	// -1 disables; -2 retries until the run context is cancelled.
 	ConnectAttempts int
 	ConnectInterval time.Duration
 	// EmptyAttempts/EmptyInterval cover completed responses without content blocks
@@ -109,6 +110,7 @@ type RetryConfig struct {
 	// StreamAttempts/StreamInterval add a same-provider safe-window retry layer above
 	// the SDK for broken streams/overload/in-stream 429 only before any output is delivered.
 	// server/task_llm.go consumes it; defaults are two retries, exponential 0.5s to 4s.
+	// -1 disables; -2 retries until the run context is cancelled.
 	StreamAttempts int
 	StreamInterval time.Duration
 }
@@ -380,9 +382,20 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	// Choose the output-limit field name (empty means max_tokens). Its value comes
 	// from agentcore.Options.MaxTokens per round; the provider only chooses the key.
 	lc.MaxTokensField = c.MaxTokensField
-	// Pass SDK retry semantics unchanged: counts 0=default/negative=off; interval 0=exponential/positive=fixed.
+	// Preserve SDK retry semantics: 0=default, -1=off, -2=until cancellation, >0=count.
+	// Interval 0=exponential, >0=fixed.
 	lc.MaxRetries = c.Retry.ConnectAttempts
 	lc.RetryInterval = c.Retry.ConnectInterval
+	// Local model servers restart and cold-start in minutes, not milliseconds.
+	// When no explicit profile/global knob is set, wait indefinitely (until the
+	// run context is cancelled) instead of the cloud-oriented 3-attempt default.
+	// Explicit values, including -1 to disable, still win.
+	if c.Retry.ConnectAttempts == 0 && llmnet.IsLocalEndpoint(c.BaseURL) {
+		lc.MaxRetries = -2
+		if lc.RetryInterval <= 0 {
+			lc.RetryInterval = 20 * time.Second
+		}
+	}
 	lc.EmptyResponseRetries = c.Retry.EmptyAttempts
 	lc.EmptyResponseInterval = c.Retry.EmptyInterval
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
