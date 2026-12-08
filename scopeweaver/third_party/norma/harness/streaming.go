@@ -4,10 +4,18 @@ package harness
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/tool"
 )
+
+// softBudgetGrace bounds how long a tool batch that was already requested when
+// MaxDuration expired may still run. MaxDuration is a soft run budget: it stops
+// new turns at the boundary, but must not kill tools that were emitted while a
+// long model stream was still in flight. Without this, those tools would be
+// reported as "interrupted" without ever starting.
+const softBudgetGrace = 2 * time.Minute
 
 // streamExec is the streaming tool executor: tool_use blocks are registered as
 // they finish streaming and begin executing immediately, subject to a FIFO +
@@ -16,11 +24,17 @@ import (
 // blocks every tool queued behind it until it finishes. Results are yielded in
 // arrival order; progress is yielded as soon as it arrives.
 type streamExec struct {
-	l       *loop
-	toolCtx context.Context
-	mu      sync.Mutex
-	tools   []*tracked
-	notify  chan struct{} // pinged when a tool completes or emits progress
+	l           *loop
+	toolCtx     context.Context
+	batchCtx    context.Context
+	batchCancel context.CancelFunc
+	// startedLive records whether the run budget was still alive when this
+	// executor was created. If it was already expired, the caller is settling or
+	// the parent is gone; do not grant a fresh grace in that case.
+	startedLive bool
+	mu          sync.Mutex
+	tools       []*tracked
+	notify      chan struct{} // pinged when a tool completes or emits progress
 }
 
 type toolStatus int
@@ -42,7 +56,25 @@ type tracked struct {
 }
 
 func newStreamExec(l *loop) *streamExec {
-	return &streamExec{l: l, toolCtx: l.toolCtx, notify: make(chan struct{}, 1)}
+	ctx := l.toolCtx
+	return &streamExec{
+		l:           l,
+		toolCtx:     ctx,
+		batchCtx:    ctx,
+		startedLive: ctx.Err() == nil,
+		notify:      make(chan struct{}, 1),
+	}
+}
+
+// ensureBatchCtxLocked grants one bounded grace window when the soft budget
+// expired while the model was still streaming, so the tool calls that just
+// arrived can actually run instead of being killed at 0 ms. A parent
+// cancellation is never extended. Caller must hold e.mu.
+func (e *streamExec) ensureBatchCtxLocked() {
+	if !e.startedLive || e.batchCancel != nil || e.batchCtx.Err() == nil || e.l.ctx.Err() != nil {
+		return
+	}
+	e.batchCtx, e.batchCancel = context.WithTimeout(e.l.ctx, softBudgetGrace)
 }
 
 func (e *streamExec) ping() {
@@ -60,6 +92,7 @@ func (e *streamExec) add(block llm.ContentBlock) {
 		safe = t.IsConcurrencySafe(block.Input)
 	}
 	e.tools = append(e.tools, &tracked{block: block, safe: safe})
+	e.ensureBatchCtxLocked()
 	e.mu.Unlock()
 	e.processQueue()
 }
@@ -99,7 +132,10 @@ func (e *streamExec) processQueue() {
 func (e *streamExec) run(t *tracked) {
 	e.l.sem <- struct{}{} // bound concurrent tool execution
 	defer func() { <-e.l.sem }()
-	res, extra := e.l.execOne(e.toolCtx, t.block, func(p tool.ProgressInfo) {
+	e.mu.Lock()
+	ctx := e.batchCtx
+	e.mu.Unlock()
+	res, extra := e.l.execOne(ctx, t.block, func(p tool.ProgressInfo) {
 		e.mu.Lock()
 		t.prog = append(t.prog, p.Message)
 		e.mu.Unlock()
@@ -162,15 +198,26 @@ func (e *streamExec) pending() bool {
 // finish drains to completion. It returns (consumerStopped, aborted): on context
 // cancellation it synthesizes interrupted results for unfinished tools.
 func (e *streamExec) finish() (consumerStopped, aborted bool) {
+	defer func() {
+		e.mu.Lock()
+		cancel := e.batchCancel
+		e.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}()
 	for {
 		if !e.drain() {
 			return true, false
 		}
-		// toolCtx cancellation is either a parent cancel (pause/kill/shutdown) or the
-		// run's own MaxDuration deadline firing on an in-flight tool. Either way we
-		// synthesize interrupted results and report aborted; the turn loop then decides
-		// (parent-cancel → abort, budget-only → wrap-up) via ctx vs toolCtx.
-		if e.toolCtx.Err() != nil {
+		e.mu.Lock()
+		ctx := e.batchCtx
+		e.mu.Unlock()
+		// batchCtx cancellation is either a parent cancel (pause/kill/shutdown) or the
+		// run's own MaxDuration deadline. Either way we synthesize interrupted results
+		// and report aborted; the turn loop then decides (parent-cancel → abort,
+		// budget-only → wrap-up) via ctx vs toolCtx.
+		if ctx.Err() != nil {
 			return !e.drainSynthetic("tool execution interrupted"), true
 		}
 		if !e.pending() {
@@ -181,9 +228,18 @@ func (e *streamExec) finish() (consumerStopped, aborted bool) {
 		}
 		select {
 		case <-e.notify:
-		case <-e.toolCtx.Done():
+		case <-ctx.Done():
 		}
 	}
+}
+
+// syntheticToolMessage distinguishes a tool that was already executing when the
+// context ended (interrupted) from one that never started (not executed).
+func syntheticToolMessage(status toolStatus, interrupted string) string {
+	if status == stQueued {
+		return "tool not executed: the run ended before it started"
+	}
+	return interrupted
 }
 
 // drainSynthetic marks every not-yet-yielded tool with a synthetic error result
@@ -195,14 +251,15 @@ func (e *streamExec) drainSynthetic(msg string) bool {
 		if t.status == stYielded {
 			continue
 		}
-		if t.status == stCompleted {
+		status := t.status
+		if status == stCompleted {
 			t.status = stYielded
 			r := t.result
 			evs = append(evs, Event{Kind: KindToolResult, ToolResult: &r})
 			continue
 		}
 		t.status = stYielded
-		t.result = llm.ToolResultText(t.block.ID, msg, true)
+		t.result = llm.ToolResultText(t.block.ID, syntheticToolMessage(status, msg), true)
 		r := t.result
 		evs = append(evs, Event{Kind: KindToolResult, ToolResult: &r})
 	}
@@ -225,7 +282,7 @@ func (e *streamExec) results() []llm.ContentBlock {
 		if t.status == stCompleted || t.status == stYielded {
 			out[i] = t.result
 		} else {
-			out[i] = llm.ToolResultText(t.block.ID, "tool execution interrupted", true)
+			out[i] = llm.ToolResultText(t.block.ID, syntheticToolMessage(t.status, "tool execution interrupted"), true)
 		}
 	}
 	return out

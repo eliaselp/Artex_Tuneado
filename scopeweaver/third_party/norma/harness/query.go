@@ -423,6 +423,22 @@ func (l *loop) run() {
 			return
 		}
 
+		// Soft wall-clock budget: never start a new model turn after MaxDuration.
+		// A model call already in flight is allowed to finish (streams are never cut);
+		// its tools get a bounded grace in streamExec, and the turn boundary below
+		// enters settlement. Without this check a slow local model could start a
+		// multi-minute generation after the budget already expired, and the tools it
+		// then emits would inherit a dead toolCtx and be killed at 0 ms.
+		if !l.settling && l.in.MaxDuration > 0 && time.Since(l.startTime) >= l.in.MaxDuration {
+			if l.beginSettlement(ReasonTimeout, &schemas) {
+				l.toolCtx = l.ctx
+				l.lastContinue = ContinueNextTurn
+				continue
+			}
+			l.finish(ReasonTimeout, nil, "")
+			return
+		}
+
 		// Non-destructive proactive compaction (MicroCompact → AutoCompact).
 		if l.in.Compactor != nil {
 			l.messages = l.in.Compactor.Pre(l.ctx, l.messages, l.lastInputTokens)

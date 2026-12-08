@@ -195,13 +195,13 @@ var builtinAgents = []builtinAgent{
 		{"Goal", "Current task objective", "Obtain administrator access to example.com", "exploration"},
 		{"AssetSummary", "Initial situation summary (optional)", "domain:3 ip:5", "distilled"},
 		{"FindingsSummary", "Confirmed vulnerability summary (optional)", "high:1 medium:2", "distilled"},
-	}, false, nil},
+	}, false, intp(0)},
 	{"worker", "Worker", "worker", "Claim and execute one intent, write facts and vulnerabilities back to the knowledge graph, then stop.", []promptVar{
 		{"ProxyAddr", "Recording proxy address (controls conditional prompt text)", "127.0.0.1:8080", "runtime"},
 		{"WorkerName", "Worker identity (optional)", "worker-1", "runtime"},
 	}, false, nil},
-	// Auto is the built-in platform-operations agent, driven by chat rather than the penetration-testing orchestration loop.
-	{"auto", "Auto", "assistant", "Platform assistant: manage tasks (create, inspect, pause, hint) and assets, and create or edit skills, custom tools, and MCP servers.", nil, false, nil},
+	// Auto is the built-in platform-operations agent, driven by chat rather than the penetration-testing orchestration loop. Interactive agents run without a wall-clock cap; their tools are bounded and task workers keep the task deadline.
+	{"auto", "Auto", "assistant", "Platform assistant: manage tasks (create, inspect, pause, hint) and assets, and create or edit skills, custom tools, and MCP servers.", nil, false, intp(0)},
 	// The standalone penetration-testing agent handles reconnaissance through wrap-up via chat, planning, executing, and validating independently. Interactive shell is enabled by default.
 	{"pentest", "Penetration testing", "assistant", "Independent penetration-testing agent: handles reconnaissance, attack-surface discovery, exploitation, verification, and wrap-up with its own planning, execution, and adversarial validation.", nil, true, intp(0)},
 }
