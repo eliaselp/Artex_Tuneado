@@ -170,7 +170,7 @@ type builtinAgent struct {
 	key, name, role, desc string
 	vars                  []promptVar
 	interactiveShell      bool // Initial interactive-shell default; ON CONFLICT preserves subsequent user toggles.
-	runSeconds            *int // Initial per-run wall-clock limit in seconds; nil uses the seed default (1200), 0 is unlimited.
+	runSeconds            *int // Initial per-run wall-clock limit in seconds; nil uses the seed default (0 = unlimited), 0 is unlimited.
 }
 
 type promptVar struct{ name, desc, example, source string }
@@ -213,7 +213,7 @@ func (d *DB) seedBuiltins() error {
 		var agentID int64
 		err := d.QueryRow(`
 INSERT INTO agents(key, name, description, role, builtin, enabled, interactive_shell, run_seconds)
-VALUES ($1, $2, NULLIF($3,''), $4, true, true, $5, COALESCE($6, 1200))
+VALUES ($1, $2, NULLIF($3,''), $4, true, true, $5, COALESCE($6, 0))
 ON CONFLICT (key) DO UPDATE SET
  name = CASE WHEN agents.name IN (EXCLUDED.name, $7) THEN EXCLUDED.name ELSE agents.name END,
  description = CASE WHEN agents.description IN (EXCLUDED.description, $8) THEN EXCLUDED.description ELSE agents.description END
